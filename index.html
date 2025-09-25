@@ -1,0 +1,307 @@
+<!doctype html>
+
+<html lang="hi">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>RSS News Aggregator (Demo)</title>
+  <style>
+    :root{font-family: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial;}
+    body{margin:0;padding:16px;background:#f7f9fc;color:#0b1220}
+    h1{font-size:18px;margin:0 0 12px}
+    .card{background:#fff;border-radius:10px;box-shadow:0 6px 18px rgba(9,30,66,0.08);padding:12px;margin-bottom:12px}
+    label{display:block;font-size:13px;margin-bottom:6px}
+    select,input,button,textarea{font-size:14px;padding:8px;border-radius:8px;border:1px solid #e3e8ef;width:100%;box-sizing:border-box}
+    .row{display:flex;gap:8px}
+    .row > *{flex:1}
+    .controls{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+    button{cursor:pointer;background:#0b63d1;color:#fff;border:none}
+    button.ghost{background:#fff;color:#0b1220;border:1px solid #e3e8ef}
+    button.small{padding:6px 8px;font-size:13px;border-radius:8px}
+    ul.feed-list{list-style:none;padding:0;margin:8px 0 0;max-height:260px;overflow:auto}
+    ul.feed-list li{padding:8px;border-bottom:1px dashed #eef3fb}
+    table{width:100%;border-collapse:collapse;margin-top:8px}
+    table th,table td{padding:8px;border-bottom:1px solid #eef3fb;font-size:13px}
+    .actions{display:flex;gap:6px}
+    .muted{color:#6b7280;font-size:13px}
+    .hint{font-size:12px;color:#6b7280;margin-top:6px}
+    @media(min-width:800px){body{padding:28px}} 
+  </style>
+</head>
+<body>
+  <h1>RSS Feed News Aggregator — Demo</h1>
+  <div class="card">
+    <label for="feedSelect">Select News Platform (Combo Box)</label>
+    <select id="feedSelect"></select>
+    <div class="hint">Sample feeds included. You can add your own RSS feed URL below and click "Add feed".</div>
+    <div style="margin-top:8px" class="row">
+      <input id="newFeedUrl" placeholder="Add RSS feed URL (e.g. https://example.com/rss.xml)" />
+      <button id="addFeedBtn" class="small ghost">Add feed</button>
+    </div>
+    <div class="controls">
+      <button id="loadFeedBtn">Load Feed</button>
+      <button id="addToTableBtn" class="ghost">Add to Table</button>
+      <button id="refreshBtn" class="small ghost">Refresh</button>
+    </div>
+  </div>  <div class="card">
+    <label>Feed Preview (headlines & URLs)</label>
+    <div id="previewCount" class="muted">No feed loaded</div>
+    <ul class="feed-list" id="feedPreview"></ul>
+  </div>  <div class="card">
+    <label>Collected Table</label>
+    <div class="controls">
+      <button id="convertShortBtn">URL Convert into Short</button>
+      <button id="exportCsvBtn" class="ghost">Export CSV</button>
+      <button id="clearAllBtn" class="ghost">Clear All</button>
+    </div>
+    <div class="hint">Table is persisted in localStorage so it remains on refresh.</div>
+    <div style="overflow:auto;max-height:320px;margin-top:8px">
+      <table id="dataTable">
+        <thead>
+          <tr><th>#</th><th>Headline</th><th>URL</th><th>Source</th><th>Actions</th></tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+    </div>
+  </div>  <script>
+    /* ---------- Demo RSS aggregator single-file (no server required) ----------
+       Notes:
+        - Many RSS endpoints block CORS. This demo attempts to fetch via a public CORS proxy
+          but for production use you should configure a server-side proxy or use RSS-to-JSON API.
+        - This demo implements a local shortener (stored in localStorage) instead of calling
+          an external shortener so it works without API keys and avoids CORS issues.
+    */
+
+    // ========== Sample feeds (you can replace or add) ===========
+    const SAMPLE_FEEDS = [
+      { title: 'Dainik Bhaskar (sample)', url: 'https://www.bhaskar.com/rss-feed.xml' },
+      { title: 'Navbharat Times (sample)', url: 'https://navbharattimes.example.com/rss.xml' },
+      { title: 'MoneyControl Hindi (sample)', url: 'https://www.moneycontrol.com/rss/hindi.xml' },
+      // replace the above sample URLs with real RSS URLs when you deploy
+    ];
+
+    // You can use your own CORS proxy or a server-side endpoint. Public proxies are unreliable.
+    const CORS_PROXY = 'https://api.allorigins.win/raw?url='; // small demo proxy (no API key)
+
+    // ========== DOM elements ===========
+    const feedSelect = document.getElementById('feedSelect');
+    const addFeedBtn = document.getElementById('addFeedBtn');
+    const newFeedUrl = document.getElementById('newFeedUrl');
+    const loadFeedBtn = document.getElementById('loadFeedBtn');
+    const feedPreview = document.getElementById('feedPreview');
+    const previewCount = document.getElementById('previewCount');
+    const addToTableBtn = document.getElementById('addToTableBtn');
+    const dataTableBody = document.querySelector('#dataTable tbody');
+    const convertShortBtn = document.getElementById('convertShortBtn');
+    const exportCsvBtn = document.getElementById('exportCsvBtn');
+    const clearAllBtn = document.getElementById('clearAllBtn');
+    const refreshBtn = document.getElementById('refreshBtn');
+
+    // ========== Storage keys ===========
+    const FEEDS_KEY = 'rss_demo_feeds_v1';
+    const TABLE_KEY = 'rss_demo_table_v1';
+    const SHORTMAP_KEY = 'rss_demo_shortmap_v1';
+
+    // ========== App state ===========
+    let currentPreviewItems = []; // {title, link, source}
+
+    // ========== Init ===========
+    function init(){
+      loadFeeds();
+      loadTable();
+      wireEvents();
+    }
+
+    function loadFeeds(){
+      const saved = JSON.parse(localStorage.getItem(FEEDS_KEY) || 'null');
+      const feeds = saved && saved.length ? saved : SAMPLE_FEEDS;
+      feedSelect.innerHTML = feeds.map(f=>`<option value="${escapeHtml(f.url)}">${escapeHtml(f.title)}</option>`).join('');
+      localStorage.setItem(FEEDS_KEY, JSON.stringify(feeds));
+    }
+
+    function addFeed(url){
+      const feeds = JSON.parse(localStorage.getItem(FEEDS_KEY) || '[]');
+      const title = url.replace(/https?:\/\//,'').split('/')[0];
+      feeds.push({title, url});
+      localStorage.setItem(FEEDS_KEY, JSON.stringify(feeds));
+      loadFeeds();
+      feedSelect.value = url;
+    }
+
+    function wireEvents(){
+      addFeedBtn.addEventListener('click', ()=>{
+        const v = newFeedUrl.value.trim();
+        if(!v) return alert('RSS URL likhiye');
+        addFeed(v);
+        newFeedUrl.value='';
+      });
+
+      loadFeedBtn.addEventListener('click', ()=>{
+        const url = feedSelect.value;
+        if(!url) return alert('Feed select karein');
+        loadFeed(url);
+      });
+
+      refreshBtn.addEventListener('click', ()=>{
+        const url = feedSelect.value;
+        if(!url) return alert('Feed select karein');
+        loadFeed(url);
+      });
+
+      addToTableBtn.addEventListener('click', ()=>{
+        if(!currentPreviewItems.length) return alert('Koi feed load nahi hai');
+        const table = JSON.parse(localStorage.getItem(TABLE_KEY) || '[]');
+        const merged = table.concat(currentPreviewItems.map(i=>({headline:i.title,url:i.link,source:i.source}))); 
+        localStorage.setItem(TABLE_KEY, JSON.stringify(merged));
+        loadTable();
+        alert(currentPreviewItems.length + ' items added to table');
+      });
+
+      convertShortBtn.addEventListener('click', ()=>{
+        convertAllToShort();
+      });
+
+      exportCsvBtn.addEventListener('click', ()=>{
+        exportCsv();
+      });
+
+      clearAllBtn.addEventListener('click', ()=>{
+        if(!confirm('Clear all saved table items?')) return;
+        localStorage.removeItem(TABLE_KEY);
+        localStorage.removeItem(SHORTMAP_KEY);
+        loadTable();
+        alert('Cleared');
+      });
+    }
+
+    // ========== Fetch & parse RSS ===========
+    async function loadFeed(url){
+      feedPreview.innerHTML = '';
+      previewCount.textContent = 'Loading...';
+      try{
+        const res = await fetch(CORS_PROXY + encodeURIComponent(url));
+        if(!res.ok) throw new Error('Proxy fetch failed');
+        const text = await res.text();
+        const parser = new DOMParser();
+        const xml = parser.parseFromString(text, 'application/xml');
+        const items = Array.from(xml.querySelectorAll('item')).slice(0,200).map(it=>{
+          const title = (it.querySelector('title') && it.querySelector('title').textContent) || '(no title)';
+          const link = (it.querySelector('link') && it.querySelector('link').textContent) || (it.querySelector('guid') && it.querySelector('guid').textContent) || '';
+          return {title,link,source: feedSelect.options[feedSelect.selectedIndex].text};
+        });
+        // fallback: some feeds use <entry> (Atom)
+        if(!items.length){
+          const entries = Array.from(xml.querySelectorAll('entry')).slice(0,200).map(e=>({
+            title: (e.querySelector('title') && e.querySelector('title').textContent) || '(no title)',
+            link: (e.querySelector('link') ? e.querySelector('link').getAttribute('href') : '')
+          }));
+          currentPreviewItems = entries.map(i=>({title:i.title,link:i.link,source:feedSelect.options[feedSelect.selectedIndex].text}));
+        } else {
+          currentPreviewItems = items;
+        }
+
+        renderPreview();
+      } catch(err){
+        console.error(err);
+        previewCount.textContent = 'Failed to load feed. Many RSS endpoints block browser requests (CORS). Use a server proxy for reliable results.';
+        feedPreview.innerHTML = '<li class="muted">Load failed — try another feed or configure a proxy.</li>';
+      }
+    }
+
+    function renderPreview(){
+      feedPreview.innerHTML = currentPreviewItems.slice(0,200).map((i,idx)=>`<li><strong>${escapeHtml(i.title)}</strong><div style="font-size:12px;margin-top:6px"><a href="${escapeAttr(i.link)}" target="_blank">${escapeHtml(i.link)}</a></div></li>`).join('');
+      previewCount.textContent = currentPreviewItems.length + ' items loaded';
+    }
+
+    // ========== Table management ===========
+    function loadTable(){
+      const table = JSON.parse(localStorage.getItem(TABLE_KEY) || '[]');
+      dataTableBody.innerHTML = table.map((r,i)=>`<tr data-index="${i}"><td>${i+1}</td><td>${escapeHtml(r.headline)}</td><td><a href="${escapeAttr(r.url)}" target="_blank">${escapeHtml(r.url)}</a></td><td>${escapeHtml(r.source||'')}</td><td class="actions"><button class="small ghost" data-action="del" data-i="${i}">Delete</button><button class="small" data-action="short" data-i="${i}">Make Short</button></td></tr>`).join('');
+      attachTableButtons();
+    }
+
+    function attachTableButtons(){
+      dataTableBody.querySelectorAll('button[data-action]').forEach(btn=>{
+        btn.onclick = ()=>{
+          const idx = Number(btn.getAttribute('data-i'));
+          const action = btn.getAttribute('data-action');
+          const table = JSON.parse(localStorage.getItem(TABLE_KEY) || '[]');
+          if(action==='del'){
+            table.splice(idx,1);
+            localStorage.setItem(TABLE_KEY, JSON.stringify(table));
+            loadTable();
+          } else if(action==='short'){
+            const entry = table[idx];
+            const short = makeOrGetShort(entry.url);
+            entry.url = short; // replace with short url
+            localStorage.setItem(TABLE_KEY, JSON.stringify(table));
+            loadTable();
+            alert('URL shortened (local).')
+          }
+        }
+      });
+    }
+
+    // ========== Local shortener ===========
+    function randomId(len=6){
+      const chars='abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+      let s='';for(let i=0;i<len;i++) s+=chars[Math.floor(Math.random()*chars.length)];
+      return s;
+    }
+
+    function makeOrGetShort(longUrl){
+      const map = JSON.parse(localStorage.getItem(SHORTMAP_KEY) || '{}');
+      for(const k in map) if(map[k]===longUrl) return map[k+'_short'] || createShortPair(k,longUrl);
+      // create new
+      const key = randomId(7);
+      const short = 'https://short.local/' + key; // demo short domain (replace with your own)
+      map[key] = longUrl;
+      map[key+'_short'] = short;
+      localStorage.setItem(SHORTMAP_KEY, JSON.stringify(map));
+      return short;
+    }
+
+    function createShortPair(key,longUrl){
+      const map = JSON.parse(localStorage.getItem(SHORTMAP_KEY) || '{}');
+      const short = 'https://short.local/' + key;
+      map[key] = longUrl; map[key+'_short'] = short;
+      localStorage.setItem(SHORTMAP_KEY, JSON.stringify(map));
+      return short;
+    }
+
+    // convert all URLs in table to short
+    function convertAllToShort(){
+      const table = JSON.parse(localStorage.getItem(TABLE_KEY) || '[]');
+      if(!table.length){ alert('Table empty'); return; }
+      for(let i=0;i<table.length;i++){
+        table[i].url = makeOrGetShort(table[i].url);
+      }
+      localStorage.setItem(TABLE_KEY, JSON.stringify(table));
+      loadTable();
+      alert('All URLs converted to local short links');
+    }
+
+    // ========== Export CSV ===========
+    function exportCsv(){
+      const table = JSON.parse(localStorage.getItem(TABLE_KEY) || '[]');
+      if(!table.length){ alert('Table empty'); return; }
+      const rows = [['Headline','URL','Source']].concat(table.map(r=>[r.headline,r.url,r.source||'']));
+      const csv = rows.map(r=>r.map(cell=>`"${String(cell||'').replace(/"/g,'""') }"`).join(',')).join('\n');
+      const blob = new Blob([csv], {type:'text/csv;charset=utf-8;'});
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'rss_table_export.csv';
+      document.body.appendChild(a); a.click(); a.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    // ========== Helpers ===========
+    function escapeHtml(s){ return String(s||'').replace(/[&<>\"]/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;'}[c] || c)); }
+    function escapeAttr(s){ return String(s||'').replace(/"/g,'&quot;'); }
+
+    // ========== Start ===========
+    init();
+
+  </script></body>
+</html>
